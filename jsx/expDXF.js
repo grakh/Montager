@@ -57,6 +57,20 @@ try {
 	if (docRef.layers["RLL"].name === "RLL"){
 		dbg("RLL exists, using existing");
 		lazerName = docRef.layers["RLL"];
+
+		// === Сверка RLL с Knife ===
+		// RLL — это копия Knife 1:1; всё, что задано в Set (X / Shear) —
+		// поправка под конкретный лазер, она применяется отдельно.
+		// Если существующий RLL уже разошёлся с Knife, DXF уйдёт по
+		// устаревшей копии — предупреждаем, а не молчим.
+		var _knW = dxfSpanX(docRef.layers[layerName]);
+		var _rlW = dxfSpanX(lazerName);
+		if (_knW > 0 && _rlW > 0 && Math.abs(_knW - _rlW) > 0.01 * (72 / 25.4)) {
+			alert("RLL не совпадает с Knife!\nKnife: " + (_knW / (72 / 25.4)).toFixed(2) +
+			      " мм, RLL: " + (_rlW / (72 / 25.4)).toFixed(2) + " мм.\n" +
+			      "DXF будет построен по существующему слою RLL — проверьте макет.");
+		}
+
 		docRef.layers["RLL"].hasSelectedArtwork = true;
 		pnts = laser();
 		dbg("laser() returned " + (pnts ? pnts.length + " paths" : "nothing"));
@@ -667,6 +681,27 @@ function getChildAll(obj) {
 	return childsArr;
 }
 
+
+// Ширина содержимого слоя по X (в точках). Нужна для сверки Knife и RLL.
+function dxfSpanX(layer) {
+	var minX = null, maxX = null;
+	var stack = [];
+	var top = layer.pageItems;
+	for (var i = 0; i < top.length; i++) stack.push(top[i]);
+	while (stack.length > 0) {
+		var o = stack.pop();
+		if (o.typename === "GroupItem") {
+			var ch = o.pageItems;
+			for (var j = 0; j < ch.length; j++) stack.push(ch[j]);
+		} else {
+			var l, w;
+			try { l = o.left; w = o.width; } catch (e) { continue; }
+			if (minX === null || l < minX) minX = l;
+			if (maxX === null || l + w > maxX) maxX = l + w;
+		}
+	}
+	return (minX === null) ? 0 : (maxX - minX);
+}
 
 // =====================================================================
 // applyRllDistortion(group, distXpct, shearDeg, shearYDeg)

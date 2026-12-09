@@ -377,15 +377,58 @@ function sayHello(sp) {
     bigNamber.textRange.characterAttributes.textFont = app.textFonts.getByName(fonts);
     bigNamber.textRange.characterAttributes.fillColor = PFull;
     
+    // ============================================================
+    // ДИСТОРЦИЯ + КОНТРОЛЬ ФАКТА
+    // Сжимаем раскладку и проверяем, что геометрия реально сжалась.
+    // Если группа не сжалась (или пустая) — жёстко сжимаем слой Knife
+    // матрицей и пишем строку в лог. В кадр info выводится фактический
+    // коэффициент, а не плановый: «заложенный» и «реальный» обязаны
+    // совпадать, и это проверяется, а не предполагается.
+    // ============================================================
+    var spanBefore = distSpanX(newLayer);
+    var nominalW = (spanBefore[0] === null) ? 0 : (spanBefore[1] - spanBefore[0]);
+    var groupW0 = newGroup.width;
+    var actualK = 1;
+
     if (Distor != 0) {
         LI.width *= Distor;
         newGroup.width *= Distor;
+
+        // 1) сжалась ли сама группа
+        var kGroup = (groupW0 > 0) ? (newGroup.width / groupW0) : 0;
+        var needForce = (groupW0 <= 0) || (Math.abs(kGroup - Distor) > 0.0005);
+
+        if (needForce && nominalW > 0) {
+            // 2) группа не сжалась — дожимаем всё содержимое слоя Knife
+            var spanNow = distSpanX(newLayer);
+            var anchorX = (spanNow[0] + spanNow[1]) / 2;
+            var kFix = (kGroup > 0.1) ? (Distor / kGroup) : Distor;
+            distScaleX(newLayer, kFix, anchorX);
+
+            var spanFixed = distSpanX(newLayer);
+            actualK = (spanFixed[1] - spanFixed[0]) / nominalW;
+            distLog(docRef, Nam, Distor, kGroup, nominalW, actualK);
+        }
+
+        // 3) фактический коэффициент по слою (а не по формуле)
+        if (nominalW > 0) {
+            var spanAfter = distSpanX(newLayer);
+            actualK = (spanAfter[1] - spanAfter[0]) / nominalW;
+        }
+
         if (sp.offset != '0') {
             newGroup.left = (5 * mm + parseFloat(sp.offset) * mm) * Distor - lineOb * mm / 2.0 + radX;
         } else {
             newGroup.left = 5 * mm + (LI.width - newGroup.width - 6 * mm) / 2 - lineOb * mm / 2.0 + radX;
         }
     }
+
+    // 4) в кадр info — фактический коэффициент (и позиционируем заново,
+    //    т.к. строка могла измениться на 1-2 знака)
+    var kShow = (Distor != 0) ? actualK : 1;
+    LPod2.contents = (sp.data + ' / ' + (Math.round(kShow * 10000) / 10000) + " ( " + Lval + " ) -  " + Kni + " -  " + Ang + " - Mirror, L " + lineOb + dop);
+    if (LPod2.width > Rap * mm) LPod2.width = Rap * mm;
+    LPod2.position = [(Rap * mm) / 2 - (LPod2.width / 2) + 5 * mm + radX, 11.3 * mm + radY];
     
     {
         newGroup.top = WidthForm * mm / 2.0 + newGroup.height / 2.0 + lineOb * mm / 2.0 + 12 * mm + radY;
@@ -763,6 +806,60 @@ function sayHello(sp) {
                 isLocked(test.parent);
             }
         }
+    }
+
+    // ----- вспомогательное для контроля дисторции -----
+    // Ширина содержимого слоя (по всем pageItems, включая вложенные группы).
+    function distSpanX(layer) {
+        var minX = null, maxX = null;
+        var stack = [];
+        var top = layer.pageItems;
+        for (var i = 0; i < top.length; i++) stack.push(top[i]);
+        while (stack.length > 0) {
+            var o = stack.pop();
+            if (o.typename === "GroupItem") {
+                var ch = o.pageItems;
+                for (var j = 0; j < ch.length; j++) stack.push(ch[j]);
+            } else {
+                var l, w;
+                try { l = o.left; w = o.width; } catch (e) { continue; }
+                if (minX === null || l < minX) minX = l;
+                if (maxX === null || l + w > maxX) maxX = l + w;
+            }
+        }
+        return [minX, maxX];
+    }
+
+    // Сжатие слоя по X относительно точки anchorX (без изменения Y).
+    function distScaleX(layer, k, anchorX) {
+        var M = app.getIdentityMatrix();
+        M.mValueA = k;
+        M.mValueD = 1;
+        M.mValueB = 0;
+        M.mValueC = 0;
+        M.mValueTX = anchorX * (1 - k);
+        M.mValueTY = 0;
+        var items = layer.pageItems;
+        for (var i = items.length - 1; i >= 0; i--) {
+            try {
+                items[i].transform(M, true, true, true, true, 1, Transformation.DOCUMENTORIGIN);
+            } catch (e) {}
+        }
+    }
+
+    // Лог пишется только когда сработал предохранитель.
+    function distLog(doc, order, K, kGroup, nominalW, actualK) {
+        try {
+            var f = new File(Folder.desktop + "/montager-distortion.log");
+            f.encoding = "UTF-8";
+            if (f.open("a")) {
+                f.writeln((new Date()) + " | " + doc.name + " | " + order +
+                          " | K=" + K + " | kGroup=" + (kGroup > 0 ? kGroup.toFixed(5) : "0") +
+                          " | nominal=" + (nominalW / mm).toFixed(2) + " мм" +
+                          " | fact=" + actualK.toFixed(5));
+                f.close();
+            }
+        } catch (e) {}
     }
 
     function risk(li_wi) {
