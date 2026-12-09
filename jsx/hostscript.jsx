@@ -53,6 +53,13 @@ function sayHello(sp) {
 
     var fonts = "MagistralTT";
     var docRef = app.activeDocument;
+
+    // Замер ИСХОДНОГО макета — до любых манипуляций (создание слоёв,
+    // перенос объектов, поворот). Это единственное место, где ещё видно,
+    // с чем пришёл оператор: дальше документ уже перестроен.
+    var origSpan = distSpanX(docRef);
+    var origW = (origSpan[0] === null) ? 0 : (origSpan[1] - origSpan[0]);
+
     var newLayer = docRef.activeLayer;
     newLayer.name = "Knife";
   
@@ -407,7 +414,7 @@ function sayHello(sp) {
 
             var spanFixed = distSpanX(newLayer);
             actualK = (spanFixed[1] - spanFixed[0]) / nominalW;
-            distLog(docRef, Nam, Distor, kGroup, nominalW, actualK);
+            distLog(docRef, Nam, Distor, kGroup, nominalW, actualK, origW);
         }
 
         // 3) фактический коэффициент по слою (а не по формуле)
@@ -848,13 +855,17 @@ function sayHello(sp) {
     }
 
     // Лог пишется только когда сработал предохранитель.
-    function distLog(doc, order, K, kGroup, nominalW, actualK) {
+    // orig  — ширина исходного макета в момент Run code (до манипуляций)
+    // nominal — ширина раскладки перед сжатием (после поворота/переноса)
+    // fact  — фактический коэффициент после сжатия
+    function distLog(doc, order, K, kGroup, nominalW, actualK, origW) {
         try {
             var f = new File(Folder.desktop + "/montager-distortion.log");
             f.encoding = "UTF-8";
             if (f.open("a")) {
                 f.writeln((new Date()) + " | " + doc.name + " | " + order +
                           " | K=" + K + " | kGroup=" + (kGroup > 0 ? kGroup.toFixed(5) : "0") +
+                          " | orig=" + (origW / mm).toFixed(2) + " мм" +
                           " | nominal=" + (nominalW / mm).toFixed(2) + " мм" +
                           " | fact=" + actualK.toFixed(5));
                 f.close();
