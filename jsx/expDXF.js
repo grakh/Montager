@@ -713,11 +713,12 @@ function dxfSpanX(layer) {
 //   shearDeg  — наклон по горизонтали в градусах (x' = x + tan(α)·y).
 //   shearYDeg — наклон по вертикали   в градусах (y' = y + tan(β)·x).
 //
-// Масштаб по X — через group.width *= sx/100 (как в hostscript.jsx).
-// Shear — через transform(matrix, ..., DOCUMENTORIGIN). Оба наклона
-// (X и Y) комбинируются в одну матрицу и применяются ОДНОВРЕМЕННО
-// ко всем pageItem группы.
+// ВАЖНО: и масштаб, и оба наклона считаются от ЛЕВОГО НИЖНЕГО УГЛА
+// группы (нулевая точка), а не от центра и не от начала координат
+// документа. Угол остаётся на месте при любых значениях X/Shear —
+// RLL не «уезжает» относительно Knife.
 //
+// Всё искажение — одна матрица, применяется ко всем pageItem группы.
 // Вызывается ДО ungroup() — пока ещё есть единая группа.
 // =====================================================================
 function applyRllDistortion(group, distXpct, shearDeg, shearYDeg) {
@@ -739,83 +740,62 @@ function applyRllDistortion(group, distXpct, shearDeg, shearYDeg) {
 
 	dbg("applyRllDistortion: X=" + sx + "%, ShearX=" + sh + "°, ShearY=" + shY + "°, group.width=" + group.width);
 
-	// Якорь искажений — НИЖНИЙ ЛЕВЫЙ угол группы, а не её центр.
-	// Раньше group.width = ... масштабировал содержимое вокруг центра,
-	// из-за чего RLL «уезжал» относительно Knife. Теперь левый нижний
-	// угол остаётся на месте, как и положено нулевой точке, — и после
-	// shear, и после масштаба.
+	// Нулевая точка — ЛЕВЫЙ НИЖНИЙ угол группы. Запоминаем его до искажений.
 	var anchorX = group.left;
 	var anchorY = group.top - group.height;
 
 	try {
-		// 1) Shear по X (наклон по горизонтали) И/ИЛИ по Y (наклон по вертикали).
-		//
-		// Делаем через transform() с явной матрицей. Это рабочий
-		// рецепт из проверенного скрипта пользователя.
-		//
-		// КЛЮЧЕВОЕ — последний аргумент Transformation.DOCUMENTORIGIN.
-		// Без него transform применяется относительно центра объекта,
-		// и сдвиг визуально не виден. С DOCUMENTORIGIN объект двигается
-		// относительно начала координат документа — точка с y > 0
-		// реально смещается по X на tan(α)·y.
-		//
-		// Матрица Illustrator (column-major): [A C TX; B D TY]
-		//   A=mValueA   B=mValueB   C=mValueC   D=mValueD   TX=mValueTX TY=mValueTY
-		//   x' = A·x + C·y + TX
-		//   y' = B·x + D·y + TY
-		//
-		// Horizontal shear:  x' = x + tan(α)·y, y' = y       →  C = tan(α)
-		// Vertical   shear:  x' = x,            y' = y + tan(β)·x  →  B = tan(β)
-		// Оба сразу комбинируются в одну матрицу C и B.
-		if (doShear || doShearY) {
-			var shTanX = doShear  ? Math.tan(sh  * Math.PI / 180.0) : 0;
-			var shTanY = doShearY ? Math.tan(shY * Math.PI / 180.0) : 0;
+		var s    = doScale  ? (sx / 100.0) : 1;
+		var tanX = doShear  ? Math.tan(sh  * Math.PI / 180.0) : 0;
+		var tanY = doShearY ? Math.tan(shY * Math.PI / 180.0) : 0;
 
-			// Берём настоящий Matrix через app.getIdentityMatrix() —
-			// объект-литерал {mValueA:..., mValueB:...} в ExtendScript
-			// не всегда распознается как Matrix.
-			var M = app.getIdentityMatrix();
-			if (doShear)  M.mValueC = shTanX;   // X-shear (горизонтальный)
-			if (doShearY) M.mValueB = shTanY;   // Y-shear (вертикальный)
+		// Матрица Illustrator:  x' = A·x + C·y + TX ,  y' = B·x + D·y + TY
+		//
+		// Сначала shear относительно угла (dx = x−anchorX, dy = y−anchorY):
+		//     X = dx + tanX·dy
+		//     Y = dy + tanY·dx
+		// Затем масштаб по X относительно того же угла:  X' = s·X,  Y' = Y,
+		// и обратно в координаты документа:
+		//     x' = anchorX + s·(x−anchorX) + s·tanX·(y−anchorY)
+		//     y' = y + tanY·(x−anchorX)
+		//
+		// ВАЖНО: transform(..., DOCUMENTORIGIN) применяет ЛИНЕЙНУЮ часть
+		// матрицы относительно начала координат, а TX/TY не переносит.
+		// Поэтому в матрице только A/B/C/D, а перенос угла на место
+		// делаем вручную после (ниже) — так не зависим от поведения
+		// transformAbout в разных версиях Illustrator.
+		var M = app.getIdentityMatrix();
+		M.mValueA  = s;
+		M.mValueB  = tanY;
+		M.mValueC  = s * tanX;
+		M.mValueD  = 1;
+		M.mValueTX = 0;
+		M.mValueTY = 0;
 
-			dbg("applyRllDistortion: shear matrix C=" + shTanX + " B=" + shTanY);
+		dbg("applyRllDistortion: s=" + s + " tanX=" + tanX + " tanY=" + tanY +
+		    " anchor=" + anchorX + "," + anchorY);
 
-			// Применяем к КАЖДОМУ pageItem группы — с одной и той же
-			// матрицей и относительно ОДНОЙ опорной точки (DOCUMENTORIGIN).
-			// Так наклон получается согласованным: все элементы
-			// смещаются по тому же закону.
-			//
-			// transform(matrix, changePositions, changeFillPatterns,
-			//           changeFillGradients, changeStrokePattern,
-			//           lineScale, transformAbout)
-			var children = group.pageItems;
-			for (var i = 0; i < children.length; i++) {
-				try {
-					children[i].transform(M, true, true, true, true, 1,
-						Transformation.DOCUMENTORIGIN);
-				} catch(e) {
-					dbg("applyRllDistortion: shear failed on item " + i + ": " + e);
-				}
+		// Одна и та же матрица ко всем pageItem группы — искажение
+		// согласованное.
+		var children = group.pageItems;
+		for (var i = 0; i < children.length; i++) {
+			try {
+				children[i].transform(M, true, true, true, true, 1,
+					Transformation.DOCUMENTORIGIN);
+			} catch(e) {
+				dbg("applyRllDistortion: failed on item " + i + ": " + e);
 			}
-			dbg("applyRllDistortion: shear applied to " + children.length + " items");
 		}
 
-		// 2) Масштаб по X. Меняем ширину группы — Illustrator сам
-		//    пропорционально пересчитает всё содержимое (как hostscript:
-		//    newGroup.width *= Distor).
-		if (doScale) {
-			var sxF = sx / 100.0;
-			group.width = group.width * sxF;
-			dbg("applyRllDistortion: after scale group.width=" + group.width);
-		}
+		// Возвращаем нулевую точку: туда, куда ушёл нижний левый угол
+		// после линейной части, — обратно в (anchorX, anchorY).
+		var ax2 = s * anchorX + s * tanX * anchorY;
+		var ay2 = tanY * anchorX + anchorY;
+		group.left += (anchorX - ax2);
+		group.top  += (anchorY - ay2);
 
-		// 3) Возвращаем нижний левый угол на исходное место.
-		//    width-масштаб и shear сдвигают габарит — принудительно
-		//    ставим группу так, чтобы её левый нижний угол остался тем же,
-		//    что был у Knife. Нулевая точка не «плавает».
-		group.left = anchorX;
-		group.top = anchorY + group.height;
-		dbg("applyRllDistortion: anchored at left=" + group.left + ", bottom=" + (group.top - group.height));
+		dbg("applyRllDistortion: done, group.width=" + group.width +
+		    " left=" + group.left + " bottom=" + (group.top - group.height));
 	} catch(e) {
 		dbg("applyRllDistortion: failed: " + e);
 	}
