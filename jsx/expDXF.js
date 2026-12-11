@@ -58,18 +58,19 @@ try {
 		dbg("RLL exists, using existing");
 		lazerName = docRef.layers["RLL"];
 
-		// === Сверка RLL с Knife ===
-		// RLL — это копия Knife 1:1; всё, что задано в Set (X / Shear) —
-		// поправка под конкретный лазер, она применяется отдельно.
-		// Если существующий RLL уже разошёлся с Knife, DXF уйдёт по
-		// устаревшей копии — предупреждаем, а не молчим.
-		var _knW = dxfSpanX(docRef.layers[layerName]);
-		var _rlW = dxfSpanX(lazerName);
-		if (_knW > 0 && _rlW > 0 && Math.abs(_knW - _rlW) > 0.01 * (72 / 25.4)) {
-			alert("RLL не совпадает с Knife!\nKnife: " + (_knW / (72 / 25.4)).toFixed(2) +
-			      " мм, RLL: " + (_rlW / (72 / 25.4)).toFixed(2) + " мм.\n" +
-			      "DXF будет построен по существующему слою RLL — проверьте макет.");
-		}
+		// === Сверка RLL с Knife — ОТКЛЮЧЕНА ===
+		// Предупреждение срабатывало на заказах с вылетами: линии, выходящие
+		// за границу макета, меняют габарит слоя, и RLL «отличался» от Knife
+		// без всякой ошибки. Поэтому проверка выключена — оставлена для
+		// справки, если понадобится вернуть с другим критерием.
+		//
+		// var _knW = dxfSpanX(docRef.layers[layerName]);
+		// var _rlW = dxfSpanX(lazerName);
+		// if (_knW > 0 && _rlW > 0 && Math.abs(_knW - _rlW) > 0.01 * (72 / 25.4)) {
+		// 	alert("RLL не совпадает с Knife!\nKnife: " + (_knW / (72 / 25.4)).toFixed(2) +
+		// 	      " мм, RLL: " + (_rlW / (72 / 25.4)).toFixed(2) + " мм.\n" +
+		// 	      "DXF будет построен по существующему слою RLL — проверьте макет.");
+		// }
 
 		docRef.layers["RLL"].hasSelectedArtwork = true;
 		pnts = laser();
@@ -738,6 +739,14 @@ function applyRllDistortion(group, distXpct, shearDeg, shearYDeg) {
 
 	dbg("applyRllDistortion: X=" + sx + "%, ShearX=" + sh + "°, ShearY=" + shY + "°, group.width=" + group.width);
 
+	// Якорь искажений — НИЖНИЙ ЛЕВЫЙ угол группы, а не её центр.
+	// Раньше group.width = ... масштабировал содержимое вокруг центра,
+	// из-за чего RLL «уезжал» относительно Knife. Теперь левый нижний
+	// угол остаётся на месте, как и положено нулевой точке, — и после
+	// shear, и после масштаба.
+	var anchorX = group.left;
+	var anchorY = group.top - group.height;
+
 	try {
 		// 1) Shear по X (наклон по горизонтали) И/ИЛИ по Y (наклон по вертикали).
 		//
@@ -799,6 +808,14 @@ function applyRllDistortion(group, distXpct, shearDeg, shearYDeg) {
 			group.width = group.width * sxF;
 			dbg("applyRllDistortion: after scale group.width=" + group.width);
 		}
+
+		// 3) Возвращаем нижний левый угол на исходное место.
+		//    width-масштаб и shear сдвигают габарит — принудительно
+		//    ставим группу так, чтобы её левый нижний угол остался тем же,
+		//    что был у Knife. Нулевая точка не «плавает».
+		group.left = anchorX;
+		group.top = anchorY + group.height;
+		dbg("applyRllDistortion: anchored at left=" + group.left + ", bottom=" + (group.top - group.height));
 	} catch(e) {
 		dbg("applyRllDistortion: failed: " + e);
 	}
